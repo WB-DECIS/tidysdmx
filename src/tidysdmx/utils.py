@@ -68,12 +68,16 @@ def extract_validation_info(schema: Schema) -> dict[str, object]:
             - sdmx_cols: SDMX reference columns expected in the dataset
               (``STRUCTURE`` / ``STRUCTURE_ID`` / ``ACTION`` for every
               schema context), resolved via the schema's context.
+            - uncoded_dtypes: Dictionary mapping each uncoded component to
+              its pysdmx ``DataType`` (``Component.dtype``), which drives the
+              time-period format check.
     """
     comp = schema.components
     valid_comp = [c.id for c in comp]
     mandatory_comp = [c.id for c in comp if c.required]
     coded_comp = [c.id for c in comp if c.enumeration is not None]
     dim_comp = [c.id for c in comp.dimensions]
+    uncoded_dtypes = {c.id: c.dtype for c in comp if c.enumeration is None}
 
     return {
         "valid_comp": valid_comp,
@@ -82,6 +86,7 @@ def extract_validation_info(schema: Schema) -> dict[str, object]:
         "codelist_ids": get_codelist_ids(comp, coded_comp),
         "dim_comp": dim_comp,
         "sdmx_cols": sdmx_reference_cols_for(schema.context),
+        "uncoded_dtypes": uncoded_dtypes,
     }
 
 

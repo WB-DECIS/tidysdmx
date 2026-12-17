@@ -12,6 +12,7 @@ from pysdmx.model import (
     Component,
     Components,
     Concept,
+    DataType,
     HierarchicalCode,
     Hierarchy,
     Role,
@@ -214,12 +215,13 @@ class TestExtractValidationInfo:
             "codelist_ids",
             "dim_comp",
             "sdmx_cols",
+            "uncoded_dtypes",
         }
         assert set(result.keys()) == expected_keys
         assert all(
             isinstance(item, list)
             for key, item in result.items()
-            if key != "codelist_ids"
+            if key not in {"codelist_ids", "uncoded_dtypes"}
         )
         assert isinstance(result["codelist_ids"], dict)
 
@@ -235,12 +237,13 @@ class TestExtractValidationInfo:
             "codelist_ids",
             "dim_comp",
             "sdmx_cols",
+            "uncoded_dtypes",
         }
         assert set(result.keys()) == expected_keys
         assert all(
             isinstance(item, list)
             for key, item in result.items()
-            if key != "codelist_ids"
+            if key not in {"codelist_ids", "uncoded_dtypes"}
         )
         assert isinstance(result["codelist_ids"], dict)
 
@@ -266,6 +269,17 @@ class TestExtractValidationInfo:
         """Dimensions come from pysdmx's Components.dimensions view."""
         result = extract_validation_info(enumerated_schema)
         assert result["dim_comp"] == ["LOCAL", "AREA"]
+
+    def test_extract_validation_info_uncoded_dtypes_maps_uncoded_components(
+        self, sdmx_schema
+    ):
+        """Uncoded components map to their data type; coded INDICATOR is left out."""
+        result = extract_validation_info(sdmx_schema)
+        assert result["uncoded_dtypes"] == {
+            "TIME_PERIOD": DataType.PERIOD,
+            "SEX": DataType.STRING,
+            "OBS_VALUE": DataType.INTEGER,
+        }
 
 
 class TestSdmxReferenceColsFor:

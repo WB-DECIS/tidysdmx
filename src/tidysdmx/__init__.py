@@ -97,6 +97,7 @@ from .validation import (
     validate_duplicates,
     validate_mandatory_columns,
     validate_no_missing_values,
+    validate_time_periods,
 )
 
 __all__ = [
@@ -173,6 +174,7 @@ __all__ = [
     "validate_many",
     "validate_no_missing_values",
     "validate_structure_map_references",
+    "validate_time_periods",
     "vectorized_lookup_ordered_v1",
     "vectorized_lookup_ordered_v2",
     "write_excel_mapping_template",
