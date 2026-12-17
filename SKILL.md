@@ -87,7 +87,7 @@ reference columns and rejects every column that is not a schema component.
 | Read Excel mapping templates | `parse_mapping_template_wb`, `build_structure_map_from_template_wb` |
 | Build map rules by hand | `build_fixed_map`, `build_implicit_component_map`, `build_date_pattern_map`, `build_value_map`, `build_value_map_list`, `build_multi_value_map_list`, `build_representation_map`, `build_multi_representation_map`, `build_single_component_map`, `build_multi_component_map` |
 | Apply maps to DataFrames | `map_structures`, `apply_fixed_value_maps`, `apply_implicit_component_maps`, `apply_multi_component_map` |
-| Validate datasets | `validate_dataset_local` (returns errors), `validate_columns`, `validate_codelist_ids`, `validate_duplicates`, `validate_mandatory_columns`, `validate_no_missing_values` (these raise) |
+| Validate datasets | `validate_dataset_local` (returns errors), `validate_columns`, `validate_codelist_ids`, `validate_duplicates`, `validate_mandatory_columns`, `validate_no_missing_values`, `validate_time_periods` (these raise) |
 | Build artefacts for publication | `build_codelist`, `build_concept_scheme`, `build_dataflow`, `build_data_structure_definition`, `build_agency_scheme`, `build_category_scheme`, `build_hierarchy` |
 | Check publish-readiness | `validate`, `validate_many`, `raise_if_invalid`, `ValidationIssue`, `ValidationError` |
 | Prepare a map for FMR upload | `collect_structure_map_artifacts`, `validate_structure_map_references`, `prepare_structure_map_for_upload` — return pysdmx artefacts for `FmrClient.put_structures` or `pysdmx.io.write_sdmx` |
@@ -106,6 +106,11 @@ reference columns and rejects every column that is not a schema component.
   `filter_tidy_raw`, `extract_validation_info`) use each component's local
   (constrained) codes when the schema has them, otherwise its concept's codelist;
   when FMR returns a hierarchy, every code at every level is valid.
+- **Time periods are checked as printed.** `validate_dataset_local` reports a
+  `time_period` error for an uncoded component typed as an SDMX time period
+  (e.g. `ObservationalTimePeriod`) whose value is not in that type's format. A
+  float year column prints `2020.0` and fails: cast it with
+  `.astype("Int64").astype("string")` before mapping.
 - **Every map reads the input frame.** `map_structures` applies each rule to the
   columns of the DataFrame it was given, never to another rule's output, so one
   source column can feed several targets. A rule whose source column is missing

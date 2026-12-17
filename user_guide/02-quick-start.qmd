@@ -44,6 +44,14 @@ errors = validate_dataset_local(
 assert errors.empty
 ```
 
+Each row of `errors` names the check that failed in its `Validation` column: unexpected or missing columns, codes outside a component's codelist, time periods not in the format their data type requires, duplicate keys, and missing values in mandatory columns.
+
+The time-period check catches a common pandas pitfall. A year column with a single blank cell is read as floats, so after the blank row is dropped the years still print as `2019.0`, which is not a valid SDMX time period. Read such columns as text, or cast them before mapping:
+
+```python
+df["year"] = df["year"].astype("Int64").astype("string")
+```
+
 ## 3. Apply a structure map (when you have one)
 
 With a `StructureMap` from pysdmx, or one built from a [mapping template](04-mapping-templates.qmd) with `build_structure_map_from_template_wb`:

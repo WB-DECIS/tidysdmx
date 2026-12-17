@@ -1,14 +1,71 @@
 """Validate SDMX datasets against schemas and codelists."""
 
+import re
 import warnings
 
 import pandas as pd
+from pysdmx.model import DataType
 from pysdmx.model.dataflow import Schema
 from typeguard import typechecked
 
 from .utils import extract_validation_info, sdmx_reference_cols_for
 
 _DEFAULT_SDMX_COLS: tuple[str, ...] = ("STRUCTURE", "STRUCTURE_ID", "ACTION")
+
+
+def _union(*patterns: str) -> str:
+    """Join regex fragments into one group of alternatives, safe to concatenate."""
+    return "(?:" + "|".join(f"(?:{pattern})" for pattern in patterns) + ")"
+
+
+# Lexical forms of the SDMX time-period types, after the simple types of
+# SDMXCommon.xsd (sdmx-twg/sdmx-ml v3.0.0). Each is matched against the whole
+# value. Day-of-month is checked against 01-31, not against the calendar.
+_TZ: str = r"(?:Z|[+-]\d{2}:\d{2})?"
+_YEAR: str = r"\d{4}"
+_YEAR_MONTH: str = rf"{_YEAR}-(?:0[1-9]|1[0-2])"
+_DATE: str = rf"{_YEAR_MONTH}-(?:0[1-9]|[12]\d|3[01])"
+_TIME: str = r"(?:(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?|24:00:00(?:\.0+)?)"
+_DATE_TIME: str = rf"{_DATE}T{_TIME}"
+# xs:duration with at least one component, and a time part only after a T.
+_DURATION: str = (
+    r"P(?=\d|T\d)(?:\d+Y)?(?:\d+M)?(?:\d+D)?"
+    r"(?:T(?=\d)(?:\d+H)?(?:\d+M)?(?:\d+(?:\.\d+)?S)?)?"
+)
+_REPORTING_SUFFIXES: dict[DataType, str] = {
+    DataType.REP_YEAR: r"A1",
+    DataType.REP_SEMESTER: r"S[12]",
+    DataType.REP_TRIMESTER: r"T[1-3]",
+    DataType.REP_QUARTER: r"Q[1-4]",
+    DataType.REP_MONTH: r"M(?:0[1-9]|1[0-2])",
+    DataType.REP_WEEK: r"W(?:0[1-9]|[1-4]\d|5[0-3])",
+    DataType.REP_DAY: r"D(?:00[1-9]|0[1-9]\d|[12]\d\d|3[0-5]\d|36[0-6])",
+}
+_REPORTING: dict[DataType, str] = {
+    dtype: rf"{_YEAR}-{suffix}{_TZ}" for dtype, suffix in _REPORTING_SUFFIXES.items()
+}
+_GREGORIAN: str = _union(rf"{_YEAR}{_TZ}", rf"{_YEAR_MONTH}{_TZ}", rf"{_DATE}{_TZ}")
+_BASIC: str = _union(_GREGORIAN, rf"{_DATE_TIME}{_TZ}")
+_REPORTING_ANY: str = _union(*_REPORTING.values())
+_STANDARD: str = _union(_BASIC, _REPORTING_ANY)
+_TIME_RANGE: str = rf"{_union(_DATE, _DATE_TIME)}{_TZ}/{_DURATION}"
+
+_TIME_PERIOD_PATTERNS: dict[DataType, re.Pattern[str]] = {
+    dtype: re.compile(pattern, re.ASCII)
+    for dtype, pattern in {
+        DataType.YEAR: rf"{_YEAR}{_TZ}",
+        DataType.YEAR_MONTH: rf"{_YEAR_MONTH}{_TZ}",
+        DataType.DATE: rf"{_DATE}{_TZ}",
+        DataType.DATE_TIME: rf"{_DATE_TIME}{_TZ}",
+        DataType.GREGORIAN_TIME_PERIOD: _GREGORIAN,
+        DataType.BASIC_TIME_PERIOD: _BASIC,
+        **_REPORTING,
+        DataType.REP_TIME_PERIOD: _REPORTING_ANY,
+        DataType.STD_TIME_PERIOD: _STANDARD,
+        DataType.TIME_RANGE: _TIME_RANGE,
+        DataType.PERIOD: _union(_STANDARD, _TIME_RANGE),
+    }.items()
+}
 
 # Context-specific reference columns produced by tidysdmx <= 0.9.0; `valid`
 # dicts cached under those versions may still carry them.
@@ -83,6 +140,41 @@ def _get_codelist_violations(
     return violations
 
 
+def _get_time_period_violations(
+    df: pd.DataFrame,
+    dtypes: dict[str, DataType],
+) -> list[tuple[str, str, DataType]]:
+    """Return one ``(column, value, dtype)`` tuple per invalid time period.
+
+    Each distinct non-null value is checked in its printed form, ``str(value)``,
+    which is what pysdmx's writers emit: a float year ``2020.0`` is invalid even
+    though the number is whole. Nulls are left to the missing-values check.
+
+    Args:
+        df: The DataFrame to check.
+        dtypes: Mapping of column name to its SDMX data type. Columns whose
+            type is not a time-period type, or that are absent from *df*, are
+            skipped.
+
+    Returns:
+        Every violation, in column order and then in order of first occurrence.
+    """
+    violations: list[tuple[str, str, DataType]] = []
+    for col, dtype in dtypes.items():
+        pattern = _TIME_PERIOD_PATTERNS.get(dtype)
+        if pattern is None or col not in df.columns:
+            continue
+        for value in df[col].dropna().unique():
+            printed = str(value)
+            if pattern.fullmatch(printed) is None:
+                violations.append((col, printed, dtype))
+    return violations
+
+
+def _time_period_error(col: str, value: str, dtype: DataType) -> str:
+    return f"'{col}': {value} is not a valid {dtype.value}"
+
+
 @typechecked
 def validate_dataset_local(  # noqa: C901 - sequential guard clauses, one per validation rule
     df: pd.DataFrame,
@@ -97,6 +189,15 @@ def validate_dataset_local(  # noqa: C901 - sequential guard clauses, one per va
     columns) can be inferred. The ``valid`` parameter is retained as a
     deprecated shim for callers that previously cached the output of
     :func:`~tidysdmx.utils.extract_validation_info`.
+
+    Each error is labelled with the check that found it: ``columns``
+    (unexpected columns) and ``mandatory_columns`` always run; when every
+    mandatory column is present, ``codelist_ids``, ``time_period``,
+    ``duplicates`` and ``missing_values`` run too. ``time_period`` checks every
+    uncoded component whose data type is an SDMX time period, such as
+    ``ObservationalTimePeriod``, against that type's format, so a float year
+    printed as ``2020.0`` is reported. A ``valid`` dict cached before
+    ``uncoded_dtypes`` existed carries no data types, and skips that check.
 
     %seealso standardize_output, extract_validation_info
 
@@ -119,7 +220,12 @@ def validate_dataset_local(  # noqa: C901 - sequential guard clauses, one per va
 
     Returns:
         A DataFrame containing validation errors. Each row is one error, with
-        columns ``Validation`` and ``Error``.
+        columns ``Validation`` (the check's label) and ``Error``.
+
+    Raises:
+        ValueError: If neither ``schema`` nor ``valid`` is provided.
+        TypeError: If ``valid`` carries an ``uncoded_dtypes`` entry that is not
+            a dict.
     """
     if valid is not None:
         warnings.warn(
@@ -133,6 +239,13 @@ def validate_dataset_local(  # noqa: C901 - sequential guard clauses, one per va
         if schema is None:
             raise ValueError("Either a schema or precomputed 'valid' must be provided.")
         valid = extract_validation_info(schema)
+
+    uncoded_dtypes = valid.get("uncoded_dtypes", {})
+    if not isinstance(uncoded_dtypes, dict):
+        raise TypeError(
+            "valid's 'uncoded_dtypes' must be a dict mapping component IDs to "
+            f"DataType, got {type(uncoded_dtypes).__name__}."
+        )
 
     if sdmx_cols is not None:
         sdmx_cols = list(sdmx_cols)
@@ -179,6 +292,19 @@ def validate_dataset_local(  # noqa: C901 - sequential guard clauses, one per va
             error_records.append(
                 {"Validation": "codelist_ids", "Error": f"'{col}': {val}"}
             )
+
+        time_violations = _get_time_period_violations(df, uncoded_dtypes)
+        shown_time = time_violations[:max_errors]
+        for col, val, dtype in shown_time:
+            error_records.append(
+                {
+                    "Validation": "time_period",
+                    "Error": _time_period_error(col, val, dtype),
+                }
+            )
+        note = _truncation_note(len(shown_time), len(time_violations), max_errors)
+        if note:
+            error_records.append({"Validation": "time_period", "Error": note.strip()})
 
         try:
             validate_duplicates(df, dim_comp=valid["dim_comp"], max_errors=max_errors)
@@ -281,6 +407,45 @@ def validate_codelist_ids(
         raise ValueError(
             f"Invalid codelist values found{truncated}:\n  "
             + "\n  ".join(f"'{col}': {val}" for col, val in violations)
+        )
+
+
+@typechecked
+def validate_time_periods(
+    df: pd.DataFrame,
+    dtypes: dict[str, DataType],
+    max_errors: int = 1000,
+) -> None:
+    """Validate that time-period columns hold values in their SDMX format.
+
+    Each column whose data type is an SDMX time-period type (for example
+    ``DataType.PERIOD``, i.e. ``ObservationalTimePeriod``, or
+    ``DataType.REP_QUARTER``) must hold values of that type's form, such as
+    ``2020``, ``2020-01``, ``2020-Q1`` or ``2020-01-01/P1Y``. Values are checked
+    as printed, so a float year column, whose values print as ``2020.0``,
+    fails. Nulls are skipped; :func:`validate_no_missing_values` reports them.
+
+    Args:
+        df: The DataFrame to validate.
+        dtypes: Mapping of column name to its SDMX data type, such as
+            ``extract_validation_info(schema)["uncoded_dtypes"]``. Columns
+            with a type that is not a time period, or absent from ``df``, are
+            ignored.
+        max_errors: Maximum number of invalid values to include in the error
+            message. Defaults to ``1000``.
+
+    Raises:
+        ValueError: If any value is not a valid time period of its column's
+            type, listing the offending values (up to ``max_errors``) with
+            their column and expected type.
+    """
+    violations = _get_time_period_violations(df, dtypes)
+    if violations:
+        shown = violations[:max_errors]
+        truncated = _truncation_note(len(shown), len(violations), max_errors)
+        raise ValueError(
+            f"Invalid time periods found{truncated}:\n  "
+            + "\n  ".join(_time_period_error(*violation) for violation in shown)
         )
 
 

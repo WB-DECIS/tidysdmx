@@ -1,5 +1,6 @@
 import pandas as pd
 import pytest
+from pysdmx.model import DataType
 
 from tidysdmx.validation import (
     validate_codelist_ids,
@@ -8,6 +9,7 @@ from tidysdmx.validation import (
     validate_duplicates,
     validate_mandatory_columns,
     validate_no_missing_values,
+    validate_time_periods,
 )
 
 
@@ -207,6 +209,147 @@ class TestValidateCodelistIds:
         with pytest.raises(ValueError) as excinfo:
             validate_codelist_ids(df, sample_codelist_ids)
         assert expected_error in str(excinfo.value)
+
+
+class TestValidateTimePeriods:
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "2020",
+            "2020-01",
+            "2020-01-15",
+            "2020-01-15T10:30:00",
+            "2020-01-15T10:30:00Z",
+            "2020-01-15T10:30:00.5+02:00",
+            "2020-A1",
+            "2020-S2",
+            "2020-T3",
+            "2020-Q4",
+            "2020-M12",
+            "2020-W53",
+            "2020-D366",
+            "2020-Q1Z",
+            "2020-01-01/P1Y",
+            "2020-01-01T00:00:00/P1DT12H",
+        ],
+    )
+    def test_validate_time_periods_accepts_observational_time_period(self, value):
+        """Every SDMX time-period form is a valid ObservationalTimePeriod."""
+        df = pd.DataFrame({"TIME_PERIOD": [value]})
+        validate_time_periods(df, {"TIME_PERIOD": DataType.PERIOD})
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "2020.0",
+            "2020.5",
+            "20201",
+            "2020-1",
+            "2020-00",
+            "2020-13",
+            "2020-01-32",
+            "2020-A2",
+            "2020-Q5",
+            "2020-M13",
+            "2020-W00",
+            "2020-W54",
+            "2020-D000",
+            "2020-D367",
+            "2020-01-01/",
+            "FY2020",
+            " 2020",
+            "",
+        ],
+    )
+    def test_validate_time_periods_rejects_invalid_observational_time_period(
+        self, value
+    ):
+        """Values outside the SDMX time-period grammar are rejected."""
+        df = pd.DataFrame({"TIME_PERIOD": [value]})
+        with pytest.raises(ValueError, match="not a valid ObservationalTimePeriod"):
+            validate_time_periods(df, {"TIME_PERIOD": DataType.PERIOD})
+
+    def test_validate_time_periods_rejects_float_year_column(self):
+        """A year column made float by a dropped NaN row prints as '2020.0'.
+
+        Regression test for the production incident: such datasets passed
+        validate_dataset_local and were written out with decimal periods.
+        """
+        df = pd.DataFrame({"TIME_PERIOD": [2019, 2020, None]}).dropna()
+        with pytest.raises(ValueError, match=r"'TIME_PERIOD': 2019\.0"):
+            validate_time_periods(df, {"TIME_PERIOD": DataType.PERIOD})
+
+    def test_validate_time_periods_accepts_integer_year_column(self):
+        """An int64 year column prints as '2020', a valid period."""
+        df = pd.DataFrame({"TIME_PERIOD": [2019, 2020]})
+        validate_time_periods(df, {"TIME_PERIOD": DataType.PERIOD})
+
+    def test_validate_time_periods_skips_missing_values(self):
+        """Nulls are left to validate_no_missing_values, not reported here."""
+        df = pd.DataFrame({"TIME_PERIOD": ["2020", None]})
+        validate_time_periods(df, {"TIME_PERIOD": DataType.PERIOD})
+
+    @pytest.mark.parametrize(
+        ("dtype", "value"),
+        [
+            (DataType.YEAR, "2020"),
+            (DataType.YEAR_MONTH, "2020-01"),
+            (DataType.DATE, "2020-01-15"),
+            (DataType.DATE_TIME, "2020-01-15T10:30:00"),
+            (DataType.GREGORIAN_TIME_PERIOD, "2020-01"),
+            (DataType.BASIC_TIME_PERIOD, "2020-01-15T10:30:00"),
+            (DataType.REP_YEAR, "2020-A1"),
+            (DataType.REP_SEMESTER, "2020-S1"),
+            (DataType.REP_TRIMESTER, "2020-T1"),
+            (DataType.REP_QUARTER, "2020-Q1"),
+            (DataType.REP_MONTH, "2020-M01"),
+            (DataType.REP_WEEK, "2020-W01"),
+            (DataType.REP_DAY, "2020-D001"),
+            (DataType.REP_TIME_PERIOD, "2020-Q1"),
+            (DataType.STD_TIME_PERIOD, "2020-Q1"),
+            (DataType.TIME_RANGE, "2020-01-01/P3M"),
+        ],
+    )
+    def test_validate_time_periods_accepts_each_time_type(self, dtype, value):
+        """Each time-period data type accepts a value of its own form."""
+        df = pd.DataFrame({"TIME_PERIOD": [value]})
+        validate_time_periods(df, {"TIME_PERIOD": dtype})
+
+    @pytest.mark.parametrize(
+        ("dtype", "value"),
+        [
+            (DataType.YEAR, "2020-01"),
+            (DataType.YEAR_MONTH, "2020"),
+            (DataType.DATE, "2020-01"),
+            (DataType.DATE_TIME, "2020-01-15"),
+            (DataType.GREGORIAN_TIME_PERIOD, "2020-Q1"),
+            (DataType.REP_QUARTER, "2020-M01"),
+            (DataType.REP_TIME_PERIOD, "2020"),
+            (DataType.STD_TIME_PERIOD, "2020-01-01/P1Y"),
+            (DataType.TIME_RANGE, "2020"),
+        ],
+    )
+    def test_validate_time_periods_enforces_the_declared_type(self, dtype, value):
+        """A value valid for another time type is rejected for this one."""
+        df = pd.DataFrame({"TIME_PERIOD": [value]})
+        with pytest.raises(ValueError, match=f"not a valid {dtype.value}"):
+            validate_time_periods(df, {"TIME_PERIOD": dtype})
+
+    def test_validate_time_periods_ignores_non_time_types(self):
+        """Components typed as anything but a time period are not checked."""
+        df = pd.DataFrame({"OBS_VALUE": ["anything"]})
+        validate_time_periods(df, {"OBS_VALUE": DataType.STRING})
+
+    def test_validate_time_periods_ignores_absent_column(self):
+        """A time-period column missing from the DataFrame is skipped."""
+        df = pd.DataFrame({"OTHER": ["x"]})
+        validate_time_periods(df, {"TIME_PERIOD": DataType.PERIOD})
+
+    def test_validate_time_periods_caps_reported_values(self):
+        """Only max_errors values are listed; the rest are counted."""
+        df = pd.DataFrame({"TIME_PERIOD": ["bad1", "bad2", "bad3"]})
+        with pytest.raises(ValueError, match=r"and 1 more \(max_errors=2\)"):
+            validate_time_periods(df, {"TIME_PERIOD": DataType.PERIOD}, max_errors=2)
 
 
 class TestValidateDatasetLocal:
@@ -577,3 +720,83 @@ class TestValidateDatasetLocal:
         )
         with pytest.warns(FutureWarning, match="`valid` argument"):
             validate_dataset_local(df, valid=valid_info)
+
+    @staticmethod
+    def _tx1_frame(time_periods: list[object]) -> pd.DataFrame:
+        """A dataset for the ``sdmx_schema`` fixture with the given periods."""
+        n = len(time_periods)
+        return pd.DataFrame(
+            {
+                "INDICATOR": ["IND1"] * n,
+                "TIME_PERIOD": time_periods,
+                "SEX": [f"S{i}" for i in range(n)],
+                "OBS_VALUE": [100] * n,
+                "STRUCTURE": ["dataflow"] * n,
+                "STRUCTURE_ID": ["tidysdmx:tx1(1.0)"] * n,
+                "ACTION": ["I"] * n,
+            }
+        )
+
+    def test_float_time_period_is_reported(self, sdmx_schema):
+        """A float year column fails validation instead of passing silently.
+
+        Regression test for the production incident: a NaN row made the year
+        column float64, the row was dropped, and the remaining '2019.0' /
+        '2020.0' periods passed validation.
+        """
+        df = self._tx1_frame([2019, 2020, None]).dropna(subset=["TIME_PERIOD"])
+        result = validate_dataset_local(df, schema=sdmx_schema)
+        assert result.to_dict("records") == [
+            {
+                "Validation": "time_period",
+                "Error": "'TIME_PERIOD': 2019.0 is not a valid ObservationalTimePeriod",
+            },
+            {
+                "Validation": "time_period",
+                "Error": "'TIME_PERIOD': 2020.0 is not a valid ObservationalTimePeriod",
+            },
+        ]
+
+    def test_valid_time_periods_produce_no_errors(self, sdmx_schema):
+        """SDMX-formatted periods of mixed forms pass."""
+        df = self._tx1_frame(["2020", "2020-Q1", "2020-01"])
+        result = validate_dataset_local(df, schema=sdmx_schema)
+        assert result.empty, f"Expected no errors, got:\n{result}"
+
+    def test_missing_time_period_reported_only_as_missing_value(self, sdmx_schema):
+        """A null period is a missing value, not also a time_period error."""
+        df = self._tx1_frame(["2020", None])
+        result = validate_dataset_local(df, schema=sdmx_schema)
+        assert result["Validation"].tolist() == ["missing_values"]
+
+    def test_time_period_errors_capped_with_note(self, sdmx_schema):
+        """Past max_errors, the remaining invalid periods are counted."""
+        df = self._tx1_frame(["bad1", "bad2", "bad3"])
+        result = validate_dataset_local(df, schema=sdmx_schema, max_errors=2)
+        errors = result.loc[result["Validation"] == "time_period", "Error"]
+        assert errors.tolist()[-1] == "… and 1 more (max_errors=2)"
+
+    def test_legacy_valid_dict_without_uncoded_dtypes_skips_time_check(
+        self, valid_info
+    ):
+        """A `valid` dict cached before uncoded_dtypes existed still works."""
+        df = pd.DataFrame(
+            {
+                "TIME_PERIOD": ["2020.0"],
+                "OBS_VALUE": [100],
+                "AREA": ["COL"],
+                "INDICATOR": ["RES_FEMALE_TOT_FTE"],
+                "STRUCTURE": ["X"],
+                "STRUCTURE_ID": ["Y"],
+                "ACTION": ["A"],
+            }
+        )
+        result = validate_dataset_local(df, valid=valid_info)
+        assert result.empty, f"Expected no errors, got:\n{result}"
+
+    def test_malformed_uncoded_dtypes_in_valid_raises(self, valid_info):
+        """A `valid` dict whose uncoded_dtypes is not a dict is rejected."""
+        df = pd.DataFrame({"TIME_PERIOD": ["2020"]})
+        bad_valid = {**valid_info, "uncoded_dtypes": ["TIME_PERIOD"]}
+        with pytest.raises(TypeError, match="'uncoded_dtypes' must be a dict"):
+            validate_dataset_local(df, valid=bad_valid)
