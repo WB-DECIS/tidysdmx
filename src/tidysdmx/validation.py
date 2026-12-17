@@ -20,11 +20,23 @@ def _union(*patterns: str) -> str:
 
 # Lexical forms of the SDMX time-period types, after the simple types of
 # SDMXCommon.xsd (sdmx-twg/sdmx-ml v3.0.0). Each is matched against the whole
-# value. Day-of-month is checked against 01-31, not against the calendar.
-_TZ: str = r"(?:Z|[+-]\d{2}:\d{2})?"
+# value. As in that schema, a date must exist in the calendar (RangeValidMonthDayType,
+# RangeValidLeapYearType) and a time-zone offset runs from -14:00 to +14:00
+# (TimezoneType). A reporting week or day is not checked against its year's length,
+# which depends on the reporting year start day.
+_TZ: str = r"(?:Z|[+-](?:(?:0\d|1[0-3]):[0-5]\d|14:00))?"
 _YEAR: str = r"\d{4}"
 _YEAR_MONTH: str = rf"{_YEAR}-(?:0[1-9]|1[0-2])"
-_DATE: str = rf"{_YEAR_MONTH}-(?:0[1-9]|[12]\d|3[01])"
+# Divisible by 4 and not by 100, or divisible by 400.
+_LEAP_YEAR: str = (
+    r"(?:\d{2}(?:0[48]|[2468][048]|[13579][26])|(?:[02468][048]|[13579][26])00)"
+)
+_DATE: str = _union(
+    rf"{_YEAR}-(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])",
+    rf"{_YEAR}-(?:0[469]|11)-(?:0[1-9]|[12]\d|30)",
+    rf"{_YEAR}-02-(?:0[1-9]|1\d|2[0-8])",
+    rf"{_LEAP_YEAR}-02-29",
+)
 _TIME: str = r"(?:(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?|24:00:00(?:\.0+)?)"
 _DATE_TIME: str = rf"{_DATE}T{_TIME}"
 # xs:duration with at least one component, and a time part only after a T.
@@ -423,7 +435,9 @@ def validate_time_periods(
     ``DataType.REP_QUARTER``) must hold values of that type's form, such as
     ``2020``, ``2020-01``, ``2020-Q1`` or ``2020-01-01/P1Y``. Values are checked
     as printed, so a float year column, whose values print as ``2020.0``,
-    fails. Nulls are skipped; :func:`validate_no_missing_values` reports them.
+    fails. A date must exist in the calendar (``2021-02-29`` fails) and a
+    time-zone offset must lie between ``-14:00`` and ``+14:00``. Nulls are
+    skipped; :func:`validate_no_missing_values` reports them.
 
     Args:
         df: The DataFrame to validate.

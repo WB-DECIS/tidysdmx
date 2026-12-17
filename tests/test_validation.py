@@ -1,3 +1,5 @@
+import calendar
+
 import pandas as pd
 import pytest
 from pysdmx.model import DataType
@@ -221,6 +223,7 @@ class TestValidateTimePeriods:
             "2020-01-15T10:30:00",
             "2020-01-15T10:30:00Z",
             "2020-01-15T10:30:00.5+02:00",
+            "2020-02-29T24:00:00",
             "2020-A1",
             "2020-S2",
             "2020-T3",
@@ -231,6 +234,7 @@ class TestValidateTimePeriods:
             "2020-Q1Z",
             "2020-01-01/P1Y",
             "2020-01-01T00:00:00/P1DT12H",
+            "2020-02-29/P1D",
         ],
     )
     def test_validate_time_periods_accepts_observational_time_period(self, value):
@@ -268,6 +272,108 @@ class TestValidateTimePeriods:
         df = pd.DataFrame({"TIME_PERIOD": [value]})
         with pytest.raises(ValueError, match="not a valid ObservationalTimePeriod"):
             validate_time_periods(df, {"TIME_PERIOD": DataType.PERIOD})
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "2020-01-15T10:30:00+14:00",
+            "2020-01-15T10:30:00-14:00",
+            "2020-01-15T10:30:00+13:59",
+            "2020-01-15+00:00",
+            "2020+05:30",
+            # A year-month at -05:00 and at -00:00, not the days 05 and 00.
+            "2020-01-05:00",
+            "2020-01-00:00",
+            "2020-Q1-14:00",
+            "2020-01-01+14:00/P1Y",
+        ],
+    )
+    def test_validate_time_periods_accepts_offsets_within_14_hours(self, value):
+        """A time-zone offset from -14:00 to +14:00 is valid on every form."""
+        df = pd.DataFrame({"TIME_PERIOD": [value]})
+        validate_time_periods(df, {"TIME_PERIOD": DataType.PERIOD})
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "2020-01-15T10:30:00+15:00",
+            "2020-01-15T10:30:00+14:01",
+            "2020-01-15T10:30:00-14:30",
+            "2020-01-15T10:30:00+13:60",
+            "2020-01-15T10:30:00+99:99",
+            "2020-01-15+15:00",
+            "2020-01+24:00",
+            "2020+15:00",
+            "2020-Q1+15:00",
+            "2020-01-01+15:00/P1Y",
+        ],
+    )
+    def test_validate_time_periods_rejects_offsets_beyond_14_hours(self, value):
+        """SDMX's TimezoneType stops at 14:00, which takes no minutes."""
+        df = pd.DataFrame({"TIME_PERIOD": [value]})
+        with pytest.raises(ValueError, match="not a valid ObservationalTimePeriod"):
+            validate_time_periods(df, {"TIME_PERIOD": DataType.PERIOD})
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "2020-02-31",
+            "2020-02-30",
+            "2021-02-29",
+            "1900-02-29",
+            "2021-04-31",
+            "2021-06-31",
+            "2021-09-31",
+            "2021-11-31",
+            "2021-02-29T00:00:00",
+            "2021-02-29Z",
+            "2021-02-29/P1D",
+            "2021-04-31T00:00:00/PT1H",
+        ],
+    )
+    def test_validate_time_periods_rejects_dates_absent_from_the_calendar(self, value):
+        """A well-formed date that does not exist is not a valid period."""
+        df = pd.DataFrame({"TIME_PERIOD": [value]})
+        with pytest.raises(ValueError, match="not a valid ObservationalTimePeriod"):
+            validate_time_periods(df, {"TIME_PERIOD": DataType.PERIOD})
+
+    @pytest.mark.parametrize("year", [2019, 2020])
+    def test_validate_time_periods_accepts_every_day_of_a_year(self, year):
+        """Every real date passes, in a common year and in a leap year."""
+        days = pd.date_range(f"{year}-01-01", f"{year}-12-31").strftime("%Y-%m-%d")
+        df = pd.DataFrame({"TIME_PERIOD": days})
+        validate_time_periods(df, {"TIME_PERIOD": DataType.DATE})
+
+    @pytest.mark.parametrize("year", [2019, 2020])
+    def test_validate_time_periods_rejects_every_day_past_a_month_end(self, year):
+        """Days up to 31 that the month does not have are all reported."""
+        impossible = [
+            f"{year}-{month:02d}-{day:02d}"
+            for month in range(1, 13)
+            for day in range(calendar.monthrange(year, month)[1] + 1, 32)
+        ]
+        df = pd.DataFrame({"TIME_PERIOD": impossible})
+        with pytest.raises(ValueError, match="Invalid time periods found") as excinfo:
+            validate_time_periods(df, {"TIME_PERIOD": DataType.DATE})
+        reported = str(excinfo.value).count(f"is not a valid {DataType.DATE.value}")
+        assert reported == len(impossible)
+
+    def test_validate_time_periods_accepts_february_29_in_every_leap_year(self):
+        """February 29 passes in each leap year from 0000 to 9999."""
+        leap_days = [f"{y:04d}-02-29" for y in range(10000) if calendar.isleap(y)]
+        df = pd.DataFrame({"TIME_PERIOD": leap_days})
+        validate_time_periods(df, {"TIME_PERIOD": DataType.DATE})
+
+    def test_validate_time_periods_rejects_february_29_in_every_common_year(self):
+        """February 29 is reported in each common year, century years included."""
+        common = [f"{y:04d}-02-29" for y in range(10000) if not calendar.isleap(y)]
+        df = pd.DataFrame({"TIME_PERIOD": common})
+        with pytest.raises(ValueError, match="Invalid time periods found") as excinfo:
+            validate_time_periods(
+                df, {"TIME_PERIOD": DataType.DATE}, max_errors=len(common)
+            )
+        reported = str(excinfo.value).count(f"is not a valid {DataType.DATE.value}")
+        assert reported == len(common)
 
     def test_validate_time_periods_rejects_float_year_column(self):
         """A year column made float by a dropped NaN row prints as '2020.0'.
